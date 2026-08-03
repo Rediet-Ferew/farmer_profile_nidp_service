@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class PendingId(BaseModel):
@@ -6,6 +6,11 @@ class PendingId(BaseModel):
     reg_id: int | None = None
     id_type: str
     value: str
+
+    @field_validator("value")
+    @classmethod
+    def strip_spaces(cls, value: str) -> str:
+        return value.replace(" ", "")
 
 
 class IdUpdate(BaseModel):

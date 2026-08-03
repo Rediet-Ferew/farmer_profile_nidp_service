@@ -119,6 +119,26 @@ class TestFarmerIdRepository(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("gid.fayda_processed", session.executed_query)
         self.assertNotIn("gid.fayda_processed = 'true'", session.executed_query)
 
+    async def test_fetch_pending_ids_strips_spaces_from_value(self):
+        session = FakeSession(
+            [
+                {
+                    "partner_id": 1,
+                    "reg_id": 10,
+                    "id_type": "UID",
+                    "value": "9804 7568 7083",
+                }
+            ]
+        )
+
+        result = await FarmerIdRepository().fetch_pending_ids(
+            session=session,
+            include_id_types=["UID"],
+            limit=100,
+        )
+
+        self.assertEqual(result[0].value, "980475687083")
+
     async def test_fetch_pending_ids_returns_empty_for_no_configured_types(self):
         session = FakeSession([])
 
