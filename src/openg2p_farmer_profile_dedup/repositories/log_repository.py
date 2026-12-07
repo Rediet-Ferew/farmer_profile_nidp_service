@@ -5,6 +5,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..schemas import FarmerApprovalItemResult, FarmerDedupUpdate, PendingId
 
+# farmer_dedup_item.update_status for rows whose Fayda data was written to the
+# farmer DB. Dry runs log DRY_RUN_UPDATE_STATUS instead and must never be used
+# as approval evidence.
+WRITTEN_UPDATE_STATUS = "updated"
+DRY_RUN_UPDATE_STATUS = "dry_run"
+
 
 class DedupLogRepository:
     """Persistent service-owned logs for dedup runs, chunks, and items."""
@@ -355,18 +361,16 @@ class DedupLogRepository:
         *,
         run_id: int,
         chunk_id: int,
-        pending_by_value: dict[str, PendingId],
         updates: list[FarmerDedupUpdate],
         update_status: str,
     ) -> None:
         for update in updates:
-            pending = pending_by_value.get(update.requested_id)
             await self.create_item(
                 session,
                 run_id=run_id,
                 chunk_id=chunk_id,
-                partner_id=pending.partner_id if pending else None,
-                reg_id=pending.reg_id if pending else None,
+                partner_id=update.partner_id,
+                reg_id=update.reg_id,
                 id_type=update.requested_id_type,
                 id_value=update.requested_id,
                 nidp_response_status=update.response_status,
@@ -470,17 +474,33 @@ class DedupLogRepository:
         query = (
             text(
                 """
+                -- Only rows whose Fayda data was actually written to the farmer DB
+                -- count (update_status = 'updated'; dry_run / nidp_error rows never
+                -- do). Take the latest written result per farmer and ID type, and
+                -- only then require it to be successful, so an older success cannot
+                -- outweigh a newer failure for the same ID type.
                 SELECT DISTINCT ON (partner_id)
                     partner_id,
                     id_type AS dedup_id_type,
                     id_value AS dedup_id_value
-                FROM farmer_dedup_item
-                WHERE partner_id IS NOT NULL
-                  AND id_type IN :valid_id_types
-                  AND id_value IS NOT NULL
-                  AND BTRIM(id_value) <> ''
-                  AND fayda_processed IS TRUE
+                FROM (
+                    SELECT DISTINCT ON (partner_id, id_type)
+                        id,
+                        partner_id,
+                        id_type,
+                        id_value,
+                        fayda_processed,
+                        fayda_response_status,
+                        created_at
+                    FROM farmer_dedup_item
+                    WHERE partner_id IS NOT NULL
+                      AND update_status = :written_update_status
+                      AND id_type IN :valid_id_types
+                    ORDER BY partner_id ASC, id_type ASC, created_at DESC, id DESC
+                ) latest
+                WHERE fayda_processed IS TRUE
                   AND UPPER(COALESCE(fayda_response_status, '')) = UPPER(:response_status)
+                  AND BTRIM(COALESCE(id_value, '')) <> ''
                 ORDER BY partner_id ASC, created_at DESC, id DESC
                 LIMIT :limit
                 """
@@ -492,6 +512,7 @@ class DedupLogRepository:
             query,
             {
                 "valid_id_types": valid_id_types,
+                "written_update_status": WRITTEN_UPDATE_STATUS,
                 "response_status": response_status,
                 "limit": limit,
             },

@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
+"""Entry point: python -m openg2p_farmer_profile_dedup.main run|migrate"""
 
-# ruff: noqa: I001
-from openg2p_farmer_profile_dedup.app import Initializer
-from openg2p_fastapi_common.ping import PingInitializer
+from openg2p_farmer_profile_dedup.app import create_app, migrate
+from openg2p_farmer_profile_dedup.server import run_cli
 
-initializer = Initializer()
-PingInitializer()
-
-app = initializer.return_app()
+app = create_app()
 
 
 if __name__ == "__main__":
-    initializer.main()
+    run_cli(app, migrate)

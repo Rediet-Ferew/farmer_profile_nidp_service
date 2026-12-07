@@ -1,43 +1,81 @@
+import asyncio
 import logging
+from time import monotonic
 
-from openg2p_fastapi_common.app import Initializer as BaseInitializer
-from openg2p_fastapi_common.context import app_registry
+from fastapi import FastAPI
 
 from .config import get_settings
 from .controllers.farmer_approval import FarmerApprovalController
 from .controllers.health import HealthController
 from .controllers.mock_nidp import MockNidpController
 from .controllers.national_id_dedup import NationalIdDedupController
+from .engine import dispose_engines
+from .migration import run_migration_command
+from .server import build_app
 from .services import get_background_worker, get_farmer_approval_worker
 
 _config = get_settings()
 _logger = logging.getLogger(__name__)
 
 
-class Initializer(BaseInitializer):
-    def initialize(self, **kwargs):
-        super().initialize()
-        logging.basicConfig(level=_config.log_level)
+def configure_logging() -> None:
+    logging.basicConfig(level=_config.log_level)
+    logging.getLogger("openg2p_farmer_profile_dedup").setLevel(_config.log_level)
 
-        app = app_registry.get()
-        app.include_router(HealthController().router)
-        app.include_router(NationalIdDedupController().router)
-        app.include_router(FarmerApprovalController().router)
-        if _config.mock_nidp_enabled:
-            app.include_router(MockNidpController().router)
-            _logger.warning("Internal mock NIDP endpoint is enabled.")
 
-        _logger.info("%s initialized", _config.openapi_title)
-
-    async def fastapi_app_startup(self, app):
-        await super().fastapi_app_startup(app)
+async def startup(app: FastAPI) -> None:
+    started = monotonic()
+    _logger.info("Service startup beginning; auto_migrate=%s", _config.service_db_auto_migrate)
+    try:
         worker = get_background_worker()
         if _config.service_db_auto_migrate:
             await worker.service.migrate_service_db()
+        else:
+            _logger.info("Startup migration disabled; schema must already be provisioned")
+        if _config.background_enabled:
+            await worker.service.check_ready()
         worker.start()
         get_farmer_approval_worker().start()
+    except Exception:
+        _logger.exception("Service startup failed after %.2fs", monotonic() - started)
+        await dispose_engines()
+        raise
+    _logger.info("Service startup completed in %.2fs", monotonic() - started)
 
-    async def fastapi_app_shutdown(self, app):
+
+async def shutdown(app: FastAPI) -> None:
+    started = monotonic()
+    _logger.info("Service shutdown beginning")
+    try:
         await get_farmer_approval_worker().stop()
         await get_background_worker().stop()
-        await super().fastapi_app_shutdown(app)
+    finally:
+        await dispose_engines()
+    _logger.info("Service shutdown completed in %.2fs", monotonic() - started)
+
+
+def create_app() -> FastAPI:
+    configure_logging()
+    routers = [
+        HealthController().router,
+        NationalIdDedupController().router,
+        FarmerApprovalController().router,
+    ]
+    if _config.mock_nidp_enabled:
+        routers.append(MockNidpController().router)
+        _logger.warning("Internal mock NIDP endpoint is enabled.")
+
+    app = build_app(
+        title=_config.openapi_title,
+        description=_config.openapi_description,
+        version=_config.openapi_version,
+        routers=routers,
+        on_startup=startup,
+        on_shutdown=shutdown,
+    )
+    _logger.info("%s initialized", _config.openapi_title)
+    return app
+
+
+def migrate() -> None:
+    asyncio.run(run_migration_command())

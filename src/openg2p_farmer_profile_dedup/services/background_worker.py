@@ -50,11 +50,32 @@ class BackgroundWorker:
     async def run_loop(self) -> None:
         await asyncio.sleep(self.settings.initial_delay_seconds)
         while True:
+            result = None
             try:
-                await self.run_once_with_lock()
+                result = await self.run_once_with_lock()
             except Exception:
                 _logger.exception("Farmer dedup background cycle failed.")
-            await asyncio.sleep(self.settings.interval_seconds)
+            if self.has_backlog(result):
+                _logger.info(
+                    "Farmer dedup run filled its batch; next run in %ss.",
+                    self.settings.backlog_interval_seconds,
+                )
+                await asyncio.sleep(self.settings.backlog_interval_seconds)
+            else:
+                await asyncio.sleep(self.settings.interval_seconds)
+
+    def has_backlog(self, result: DedupRunResponse | None) -> bool:
+        """True when the last run probably left more work, so we should not idle.
+
+        Not when the run failed or every NIDP chunk errored (hammering NIDP while it
+        is down would not help), and never for dry runs: they write nothing, so
+        the queue never shrinks and back-to-back runs would call NIDP non-stop.
+        """
+        if result is None or result.dry_run or result.status != "db_update_complete":
+            return False
+        if result.nidp_chunks and result.nidp_errors >= result.nidp_chunks:
+            return False
+        return result.fetched >= self.settings.fetch_limit
 
     async def run_once_with_lock(
         self,

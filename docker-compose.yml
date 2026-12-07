@@ -1,8 +1,8 @@
 services:
   farmer-profile-dedup:
     build:
-      context: ..
-      dockerfile: openg2p-farmer-profile-dedup/Dockerfile.local
+      context: .
+      dockerfile: Dockerfile
     image: openg2p-farmer-profile-dedup:latest
     env_file:
       - .env

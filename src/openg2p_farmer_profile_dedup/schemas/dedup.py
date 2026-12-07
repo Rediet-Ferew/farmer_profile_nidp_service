@@ -26,6 +26,10 @@ class IdUpdate(BaseModel):
 class FarmerDedupUpdate(BaseModel):
     requested_id: str
     requested_id_type: str
+    # The farmer and g2p_reg_id row this update belongs to. Several farmers can
+    # share one ID value, so updates are applied by these, never by value.
+    partner_id: int | None = None
+    reg_id: int | None = None
     partner_values: dict = Field(default_factory=dict)
     id_updates: list[IdUpdate]
     response_status: str | None = None
@@ -58,6 +62,7 @@ class DedupStatusResponse(BaseModel):
     worker_running: bool = False
     dry_run: bool
     chunk_limit: int
+    nidp_concurrency: int = 1
     fetch_limit: int
     include_id_types: list[str]
     partner_unique_id_prefix: str = ""

@@ -34,11 +34,16 @@ class Settings(BaseSettings):
     service_db_name: str = Field(default="")
     service_db_datasource: str | None = None
     service_db_auto_migrate: bool = True
+    db_connect_timeout_seconds: float = Field(default=15.0, gt=0)
+    db_pool_timeout_seconds: float = Field(default=30.0, gt=0)
+    migration_lock_timeout_seconds: float = Field(default=10.0, ge=0.001)
+    migration_statement_timeout_seconds: float = Field(default=120.0, ge=0.001)
+    migration_timeout_seconds: float = Field(default=180.0, gt=0)
 
     nidp_get_data_by_id_url: str = "http://localhost:8000/getDataById"
     nidp_caller_id: str = "openg2p"
     nidp_api_version: str = "v1"
-    nidp_timeout_seconds: float = 1000.0
+    nidp_timeout_seconds: float = 120.0
     mock_nidp_enabled: bool = False
 
     include_id_types: str = "UID,FAN,RID"
@@ -47,12 +52,23 @@ class Settings(BaseSettings):
     partner_unique_id_prefix: str = ""
     odoo_filestore_dir: str = Field(default="")
     rerun_invalid_records: bool = Field(default=True)
+    # An ID that was already sent to NIDP is only sent again after this long.
+    # retry_after_hours: valid/no-status results that still left the farmer
+    # without a photo. invalid_retry_after_hours: IDs NIDP marked invalid
+    # (only retried at all when rerun_invalid_records is true).
+    retry_after_hours: float = Field(default=24.0, ge=0)
+    invalid_retry_after_hours: float = Field(default=168.0, ge=0)
+    # Pause between background runs while there is still a backlog (the last run
+    # filled its whole batch). interval_seconds is used once the queue is drained.
+    backlog_interval_seconds: float = Field(default=0.0, ge=0)
     required_update_fields: str = (
         "name,given_name,family_name,gender,birthdate,image_1920,"
         "first_name_amh,family_name_amh,gf_name_amh,gf_name_eng"
     )
 
     chunk_limit: int = 10
+    # How many chunks are sent to NIDP at the same time. 1 = one after another.
+    nidp_concurrency: int = Field(default=1, ge=1)
     fetch_limit: int = 1000
     interval_seconds: int = 300
     initial_delay_seconds: int = 5

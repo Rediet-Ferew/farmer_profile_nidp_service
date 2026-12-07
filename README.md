@@ -6,7 +6,8 @@ The service:
 
 - fetches pending `UID`, `FAN`, and `RID` values directly from the farmer profile database
 - treats farmers without a profile image as pending for NIDP processing
-- sends only IDs that have not been deduplicated before
+- sends IDs never sent to NIDP first; IDs already tried are resent only after a
+  configurable wait (see "Fetch queue and retries")
 - calls the NIDP/Fayda `getDataById` API
 - updates `g2p_reg_id` and selected `res_partner` fields directly in the farmer profile database
 - stores NIDP processing status, response status, ID status, descriptions, and updated-field summaries in the service database
@@ -57,6 +58,56 @@ FARMER_DEDUP_PARTNER_UNIQUE_ID_PREFIX=LOCAL-FAYDA-PIPELINE
 ```
 
 Leave `FARMER_DEDUP_PARTNER_UNIQUE_ID_PREFIX` empty in production unless you intentionally want to process only a subset.
+
+## Fetch queue and retries
+
+The service records every NIDP attempt on the farmer's ID row itself
+(`g2p_reg_id.fayda_response_status`, `g2p_reg_id.fayda_processed` and
+`write_date`), so the `g2p_ati` module must be installed in the farmer DB. The
+service refuses to run if those columns are missing.
+
+Each run fills its `FETCH_LIMIT` batch in two passes:
+
+1. **Never tried** IDs (`fayda_response_status` is empty), in `g2p_reg_id.id` order.
+2. **Due for a retry** IDs, only to fill the remaining room:
+   - farmer still has no photo after a valid/no-status result: after
+     `FARMER_DEDUP_RETRY_AFTER_HOURS` (default 24)
+   - NIDP said invalid: after `FARMER_DEDUP_INVALID_RETRY_AFTER_HOURS` (default 168),
+     and only when `FARMER_DEDUP_RERUN_INVALID_RECORDS=true`
+
+Each pass remembers where it stopped and continues from there next run, starting
+over from the beginning once it reaches the end. This keeps fetches fast on large
+tables without extra indexes. The position is kept in memory, so a restart begins
+from the start again.
+
+While a run fills its whole batch, the next run starts after
+`FARMER_DEDUP_BACKLOG_INTERVAL_SECONDS` (default 0) instead of
+`FARMER_DEDUP_INTERVAL_SECONDS`. Dry runs, failed runs and runs where every NIDP
+chunk failed always wait the normal interval.
+
+IDs with `status = 'invalid'` always count as tried (only NIDP answers set it).
+`status = 'valid'` does not: new/pending records default to it.
+
+### First deploy of the retry queue
+
+Older versions of this service did not write `fayda_response_status`, so IDs
+they already sent (and whose farmer still has no photo) look like new pending
+records. Copy those past attempts from the service log first, so the first sweep
+only sends genuinely new IDs:
+
+```bash
+python -m openg2p_farmer_profile_dedup.backfill            # report only: counts + sample reg_ids
+python -m openg2p_farmer_profile_dedup.backfill --apply    # write, committed per batch
+```
+
+It only fills `fayda_response_status`/`fayda_processed` where they are empty, on
+rows of farmers without a photo, and never changes `write_date`, values or
+statuses. Safe to re-run. Run it with the background worker stopped
+(`FARMER_DEDUP_BACKGROUND_ENABLED=false`) or before starting the new version.
+
+With `DRY_RUN=false` and `image_1920` in `FARMER_DEDUP_REQUIRED_UPDATE_FIELDS`,
+`FARMER_DEDUP_ODOO_FILESTORE_DIR` must be an existing, writable directory, or the
+service will not start: without it photos are never saved.
 
 ## Internal Mock NIDP
 
@@ -129,21 +180,15 @@ Stop the service:
 docker compose down
 ```
 
-## Docker Build Dependency
+## Docker Build Dependencies
 
-The service depends on `openg2p-fastapi-common`.
-The Dockerfile installs it from GitHub by default:
+All Python dependencies are pinned in `requirements.lock.txt` and come from
+PyPI only; the build needs no `git`, `apt-get` or GitHub access. The service does
+not use `openg2p-fastapi-common` (see DEPLOYMENT.md). See DEPLOYMENT.md
+("Updating dependencies") to change versions.
 
-```text
-git+https://github.com/OpenG2P/openg2p-fastapi-common.git#subdirectory=openg2p-fastapi-common
-```
-
-To build with another branch, tag, fork, or internal mirror:
-
-```bash
-OPENG2P_FASTAPI_COMMON_REF='git+https://github.com/<org>/openg2p-fastapi-common.git@<branch>#subdirectory=openg2p-fastapi-common' \
-docker compose build
-```
+The Dockerfile needs BuildKit (the default builder in current Docker; it uses a
+pip download cache between builds). Do not build with `DOCKER_BUILDKIT=0`.
 
 ## Production Deployment
 
@@ -170,12 +215,9 @@ curl http://localhost:8001/farmer-approval/status
 
 When running in Docker, do not use `localhost` for Postgres or NIDP unless that dependency is inside the same container. Use the Docker service name, host IP, Kubernetes service DNS name, or production DNS name.
 
-If `docker compose build` fails with a missing `docker-buildx` plugin, install Docker Buildx or build with the legacy builder as a temporary local workaround:
-
-```bash
-DOCKER_BUILDKIT=0 docker build -t openg2p-farmer-profile-dedup:latest .
-docker compose up -d
-```
+If `docker compose build` fails with a missing `docker-buildx` plugin, install
+Docker Buildx (the legacy `DOCKER_BUILDKIT=0` builder can no longer build these
+Dockerfiles).
 
 ## Manual Endpoints
 
